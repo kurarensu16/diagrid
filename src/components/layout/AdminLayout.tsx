@@ -15,7 +15,8 @@ import {
   AlertTriangle
 } from 'lucide-react';
 import { adminService } from '../../services/adminService';
-import { mockAuth, useCurrentUser } from '../../services/mockAuth';
+import { authService } from '../../services/authService';
+import { useCurrentUser } from '../../services/mockAuth';
 import { Avatar } from '../ui/Avatar';
 import { Logo } from '../ui/Logo';
 
@@ -34,8 +35,8 @@ export const AdminLayout: React.FC = () => {
     });
   }, []);
 
-  const handleLogout = () => {
-    mockAuth.logout();
+  const handleLogout = async () => {
+    await authService.signOut();
     navigate('/');
   };
 

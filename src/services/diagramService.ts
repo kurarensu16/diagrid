@@ -15,11 +15,17 @@ export type DiagramSaveResult =
 
 export const diagramService = {
   /**
-   * Fetches all diagrams for a specific project.
+   * Fetches all diagrams for a specific project owned by the current user.
    */
   getDiagrams: async (projectId: string): Promise<Diagram[]> => {
-    if (!isSupabaseConfigured() || !authService.getUserSync()) {
-      return mockDb.getDiagrams(projectId);
+    if (!isSupabaseConfigured()) {
+      return mockDb.getDiagrams(projectId, 'guest');
+    }
+
+    mockDb.purgeLegacyUnscopedCache?.();
+    const user = authService.getUserSync();
+    if (!user) {
+      return [];
     }
 
     try {
@@ -28,17 +34,25 @@ export const diagramService = {
         .from('diagrams')
         .select('*')
         .eq('project_id', projectId)
+        .eq('user_id', user.id)
         .order('updated_at', { ascending: false });
 
       if (error || !data) {
         console.warn('[diagramService] getDiagrams Supabase fallback:', error?.message);
-        return mockDb.getDiagrams(projectId);
+        const byId = new Map<string, Diagram>(
+          mockDb.getDiagrams(projectId, user.id).map(d => [d.id, d])
+        );
+        for (const id of cloudSaveStatus.pendingDiagramDeletionIds(user.id)) byId.delete(id);
+        return [...byId.values()];
       }
 
+      const ownedRows = data.filter((d: any) => !d.user_id || d.user_id === user.id);
+
       // Keep unsynced local diagrams visible alongside cloud results.
-      const byId = new Map<string, Diagram>(data.map((d: any) => [d.id, {
+      const byId = new Map<string, Diagram>(ownedRows.map((d: any) => [d.id, {
         id: d.id,
         project_id: d.project_id,
+        user_id: user.id,
         title: d.title,
         type: d.type,
         content: typeof d.content === 'string' ? d.content : JSON.stringify(d.content || { nodes: [], edges: [] }),
@@ -46,41 +60,51 @@ export const diagramService = {
         created_at: d.created_at,
         updated_at: d.updated_at
       }]));
-      const user = authService.getUserSync();
-      if (user) {
-        for (const id of cloudSaveStatus.pendingDiagramDeletionIds(user.id)) byId.delete(id);
-        for (const diagram of byId.values()) {
-          if (!cloudSaveStatus.isPending(user.id, diagram.id)) {
-            try { mockDb.upsertDiagram(diagram); } catch { /* Cloud data is still readable. */ }
-          }
+      for (const id of cloudSaveStatus.pendingDiagramDeletionIds(user.id)) byId.delete(id);
+      const keepPendingIds = new Set<string>(cloudSaveStatus.pendingDiagramIds(user.id));
+      const syncedForMirror = [...byId.values()].filter(d => !keepPendingIds.has(d.id));
+      if (mockDb.syncProjectDiagrams) {
+        try {
+          mockDb.syncProjectDiagrams(user.id, projectId, syncedForMirror, keepPendingIds);
+        } catch { /* Cloud data is still readable. */ }
+      } else {
+        for (const diagram of syncedForMirror) {
+          try { mockDb.upsertDiagram(diagram, user.id); } catch { /* Cloud data is still readable. */ }
         }
-        for (const id of cloudSaveStatus.pendingDiagramIds(user.id)) {
-          if (cloudSaveStatus.isDiagramDeletionPending(user.id, id)) continue;
-          const local = mockDb.getDiagram(id);
-          if (local?.project_id === projectId) byId.set(id, local);
+      }
+      for (const id of keepPendingIds) {
+        if (cloudSaveStatus.isDiagramDeletionPending(user.id, id)) continue;
+        const local = mockDb.getDiagram(id, user.id);
+        if (local?.project_id === projectId && (!local.user_id || local.user_id === user.id)) {
+          byId.set(id, local);
         }
       }
       return [...byId.values()];
     } catch (err) {
-      console.warn('[diagramService] getDiagrams error, using local fallback:', err);
-      return mockDb.getDiagrams(projectId);
+      console.warn('[diagramService] getDiagrams error, using user-scoped fallback:', err);
+      return mockDb.getDiagrams(projectId, user.id);
     }
   },
 
   /**
-   * Fetches a single diagram by ID.
+   * Fetches a single diagram by ID owned by the current user.
    */
   getDiagram: async (id: string): Promise<Diagram | null> => {
-    const user = authService.getUserSync();
-    await offlineSyncService.syncPending();
-    if (user && cloudSaveStatus.isDiagramDeletionPending(user.id, id)) return null;
-    if (user && cloudSaveStatus.isPending(user.id, id)) {
-      const pendingLocalCopy = mockDb.getDiagram(id);
-      if (pendingLocalCopy) return pendingLocalCopy;
+    if (!isSupabaseConfigured()) {
+      return mockDb.getDiagram(id, 'guest') || null;
     }
 
-    if (!isSupabaseConfigured() || !user) {
-      return mockDb.getDiagram(id) || null;
+    mockDb.purgeLegacyUnscopedCache?.();
+    const user = authService.getUserSync();
+    if (!user) {
+      return null;
+    }
+
+    await offlineSyncService.syncPending();
+    if (cloudSaveStatus.isDiagramDeletionPending(user.id, id)) return null;
+    if (cloudSaveStatus.isPending(user.id, id)) {
+      const pendingLocalCopy = mockDb.getDiagram(id, user.id);
+      if (pendingLocalCopy) return pendingLocalCopy;
     }
 
     try {
@@ -88,15 +112,22 @@ export const diagramService = {
         .from('diagrams')
         .select('*')
         .eq('id', id)
-        .single();
+        .eq('user_id', user.id)
+        .maybeSingle();
 
-      if (error || !data) {
-        return mockDb.getDiagram(id) || null;
+      if (error) {
+        return mockDb.getDiagram(id, user.id) || null;
+      }
+
+      if (!data || (data.user_id && data.user_id !== user.id)) {
+        try { mockDb.deleteDiagram(id, user.id); } catch { }
+        return null;
       }
 
       const diagram: Diagram = {
         id: data.id,
         project_id: data.project_id,
+        user_id: user.id,
         title: data.title,
         type: data.type,
         content: typeof data.content === 'string' ? data.content : JSON.stringify(data.content || { nodes: [], edges: [] }),
@@ -105,13 +136,13 @@ export const diagramService = {
         updated_at: data.updated_at
       };
       try {
-        mockDb.upsertDiagram(diagram);
+        mockDb.upsertDiagram(diagram, user.id);
       } catch (err) {
         console.warn('[diagramService] local mirror unavailable:', err);
       }
       return diagram;
     } catch {
-      return mockDb.getDiagram(id) || null;
+      return mockDb.getDiagram(id, user.id) || null;
     }
   },
 
@@ -138,13 +169,17 @@ export const diagramService = {
     const parsedContent = validation.value;
     contentString = JSON.stringify(parsedContent);
 
-    if (!isSupabaseConfigured() || !user) {
-      const local = mockDb.createDiagram(projectId, title, type);
+    if (!isSupabaseConfigured()) {
+      const local = mockDb.createDiagram(projectId, title, type, undefined, undefined, 'guest');
       if (initialContent) {
-        mockDb.updateDiagram(local.id, { content: contentString });
+        mockDb.updateDiagram(local.id, { content: contentString }, 'guest');
         local.content = contentString;
       }
       return local;
+    }
+
+    if (!user) {
+      throw new Error('Authentication required to create a diagram.');
     }
 
     const id = crypto.randomUUID();
@@ -153,9 +188,9 @@ export const diagramService = {
     }
     let diagram: Diagram;
     try {
-      diagram = mockDb.createDiagram(projectId, title.trim(), type, JSON.stringify(parsedContent), id);
+      diagram = mockDb.createDiagram(projectId, title.trim(), type, JSON.stringify(parsedContent), id, user.id);
     } catch (error) {
-      if (!mockDb.getDiagram(id)) cloudSaveStatus.clearPendingDiagram(user.id, id);
+      if (!mockDb.getDiagram(id, user.id)) cloudSaveStatus.clearPendingDiagram(user.id, id);
       throw error;
     }
     await offlineSyncService.syncPending();
@@ -181,17 +216,34 @@ export const diagramService = {
     const contentObj = validation.value;
     const contentStr = JSON.stringify(contentObj);
 
-    // Keep the latest edit in this browser before attempting the account save.
-    let localSaved = false;
-    try {
-      localSaved = Boolean(mockDb.updateDiagram(id, { content: contentStr, ...(thumbnailUrl !== undefined ? { thumbnail_url: thumbnailUrl } : {}) }));
-    } catch (err) {
-      console.warn('[diagramService] local save failed:', err);
+    if (!isSupabaseConfigured()) {
+      const localSaved = Boolean(
+        mockDb.updateDiagram(
+          id,
+          { content: contentStr, ...(thumbnailUrl !== undefined ? { thumbnail_url: thumbnailUrl } : {}) },
+          'guest'
+        )
+      );
+      return { status: localSaved ? 'local-only' : 'failed' };
     }
 
     const user = authService.getUserSync();
-    if (!isSupabaseConfigured() || !user) {
-      return { status: localSaved ? 'local-only' : 'failed' };
+    if (!user) {
+      return { status: 'failed' };
+    }
+
+    // Keep the latest edit in this user's scoped browser storage before attempting the account save.
+    let localSaved = false;
+    try {
+      localSaved = Boolean(
+        mockDb.updateDiagram(
+          id,
+          { content: contentStr, ...(thumbnailUrl !== undefined ? { thumbnail_url: thumbnailUrl } : {}) },
+          user.id
+        )
+      );
+    } catch (err) {
+      console.warn('[diagramService] local save failed:', err);
     }
 
     if (localSaved) {
@@ -215,7 +267,8 @@ export const diagramService = {
       const { error, count } = await supabase
         .from('diagrams')
         .update(payload, { count: 'exact' })
-        .eq('id', id);
+        .eq('id', id)
+        .eq('user_id', user.id);
 
       if (error || count !== 1) {
         console.warn('[diagramService] saveDiagram warning:', error?.message || `Expected one updated diagram, got ${count}`);
@@ -234,17 +287,22 @@ export const diagramService = {
    * Updates diagram metadata (e.g. title).
    */
   updateDiagramMetadata: async (id: string, updates: { title?: string }): Promise<boolean> => {
-    const user = authService.getUserSync();
-    const previous = mockDb.getDiagram(id);
-    const local = updates.title ? mockDb.updateDiagram(id, { title: updates.title.trim() }) : mockDb.getDiagram(id);
-
-    if (!isSupabaseConfigured() || !user) {
+    if (!isSupabaseConfigured()) {
+      if (updates.title) mockDb.updateDiagram(id, { title: updates.title.trim() }, 'guest');
       return true;
     }
 
+    const user = authService.getUserSync();
+    if (!user) {
+      return false;
+    }
+
+    const previous = mockDb.getDiagram(id, user.id);
+    const local = updates.title ? mockDb.updateDiagram(id, { title: updates.title.trim() }, user.id) : mockDb.getDiagram(id, user.id);
+
     if (local) {
       if (!cloudSaveStatus.markPending(user.id, id)) {
-        if (previous && updates.title) mockDb.updateDiagram(id, { title: previous.title });
+        if (previous && updates.title) mockDb.updateDiagram(id, { title: previous.title }, user.id);
         return false;
       }
       await offlineSyncService.syncPending();
@@ -258,7 +316,8 @@ export const diagramService = {
           ...(updates.title ? { title: updates.title.trim() } : {}),
           updated_at: new Date().toISOString()
         })
-        .eq('id', id);
+        .eq('id', id)
+        .eq('user_id', user.id);
 
       if (error) cloudSaveStatus.markPending(user.id, id);
       return !error;
@@ -288,16 +347,20 @@ export const diagramService = {
    * Deletes a diagram.
    */
   deleteDiagram: async (id: string): Promise<boolean> => {
-    const projectId = mockDb.getDiagram(id)?.project_id;
-    const user = authService.getUserSync();
-    if (!isSupabaseConfigured() || !user) {
-      mockDb.deleteDiagram(id);
+    if (!isSupabaseConfigured()) {
+      mockDb.deleteDiagram(id, 'guest');
       return true;
     }
 
+    const user = authService.getUserSync();
+    if (!user) {
+      return false;
+    }
+
+    const projectId = mockDb.getDiagram(id, user.id)?.project_id;
     if (!cloudSaveStatus.markDiagramDeletion(user.id, id, projectId || 'unknown')) return false;
     try {
-      mockDb.deleteDiagram(id);
+      mockDb.deleteDiagram(id, user.id);
     } catch {
       cloudSaveStatus.clearDiagramDeletion(user.id, id);
       return false;
@@ -311,44 +374,47 @@ export const diagramService = {
   },
 
   /**
-   * Fetches a diagram for public read-only viewers/embeds (accessible without authentication).
+   * Fetches a diagram for read-only viewers/embeds when no #d= payload is present.
+   * Database-backed diagrams remain private to their authenticated owner; guest sharing uses #d= URLs.
    */
   getPublicDiagram: async (id: string): Promise<Diagram | null> => {
-    // 1. Try local mockDb first
-    const local = mockDb.getDiagram(id);
-    if (local) {
-      console.log('[diagramService] getPublicDiagram: found in local mockDb', { id, title: local.title, contentType: typeof local.content, contentLength: typeof local.content === 'string' ? local.content.length : 0 });
-      return local;
+    if (!isSupabaseConfigured()) {
+      return mockDb.getDiagram(id, 'guest') || null;
     }
-    console.log('[diagramService] getPublicDiagram: not in local mockDb, trying Supabase for id:', id);
 
-    // 2. Try Supabase cloud fetch
-    if (isSupabaseConfigured()) {
-      try {
-        const { data, error } = await supabase
-          .from('diagrams')
-          .select('*')
-          .eq('id', id)
-          .single();
+    mockDb.purgeLegacyUnscopedCache?.();
+    const user = authService.getUserSync();
+    if (!user) {
+      return null;
+    }
 
-        console.log('[diagramService] getPublicDiagram Supabase result:', { hasData: !!data, hasError: !!error, errorMsg: error?.message, contentType: data ? typeof data.content : 'N/A' });
+    if (cloudSaveStatus.isPending(user.id, id)) {
+      const localPending = mockDb.getDiagram(id, user.id);
+      if (localPending) return localPending;
+    }
 
-        if (data && !error) {
-          return {
-            id: data.id,
-            project_id: data.project_id,
-            title: data.title,
-            type: data.type,
-            content: typeof data.content === 'string' ? data.content : JSON.stringify(data.content || { nodes: [], edges: [] }),
-            created_at: data.created_at,
-            updated_at: data.updated_at
-          };
-        }
-      } catch (err) {
-        console.warn('[diagramService] getPublicDiagram Supabase fetch error:', err);
+    try {
+      const { data, error } = await supabase
+        .from('diagrams')
+        .select('*')
+        .eq('id', id)
+        .eq('user_id', user.id)
+        .maybeSingle();
+
+      if (data && !error && (!data.user_id || data.user_id === user.id)) {
+        return {
+          id: data.id,
+          project_id: data.project_id,
+          user_id: user.id,
+          title: data.title,
+          type: data.type,
+          content: typeof data.content === 'string' ? data.content : JSON.stringify(data.content || { nodes: [], edges: [] }),
+          created_at: data.created_at,
+          updated_at: data.updated_at
+        };
       }
-    } else {
-      console.log('[diagramService] getPublicDiagram: Supabase not configured');
+    } catch (err) {
+      console.warn('[diagramService] getPublicDiagram Supabase fetch error:', err);
     }
 
     return null;

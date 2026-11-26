@@ -1,5 +1,6 @@
 export interface Project {
   id: string;
+  user_id?: string;
   name: string;
   description: string;
   created_at: string;
@@ -50,6 +51,7 @@ export interface CanvasEdge {
 export interface Diagram {
   id: string;
   project_id: string;
+  user_id?: string;
   title: string;
   type: 'blank' | 'erd' | 'flowchart' | 'sequence' | 'class' | 'gantt' | 'dfd' | 'usecase' | 'activity';
   content: string; // Serialized JSON string: { nodes: CanvasNode[], edges: CanvasEdge[] }
@@ -303,15 +305,38 @@ export const TEMPLATES: Template[] = [
   { id: 't-activity', title: 'Starter Activity Diagram', type: 'activity', content: SEEDS.activity }
 ];
 
-const STORAGE_KEYS = {
+const LEGACY_STORAGE_KEYS = {
   PROJECTS: 'diagrid_projects',
   DIAGRAMS: 'diagrid_diagrams',
 };
 
-const getStored = <T>(key: string, defaultValue: T): T => {
-  const data = localStorage.getItem(key);
-  if (!data) return defaultValue;
+let activeUserId: string | null = null;
+
+const resolveScope = (explicitScope?: string | null): string => {
+  if (explicitScope === 'guest') return 'guest';
+  if (explicitScope && explicitScope.trim()) return `user_${explicitScope.trim()}`;
+  if (activeUserId) return `user_${activeUserId}`;
   try {
+    const raw = localStorage.getItem('diagrid_auth_user');
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed.id === 'string' && parsed.id.trim()) {
+        return `user_${parsed.id.trim()}`;
+      }
+    }
+  } catch {
+    // Ignore unavailable storage
+  }
+  return 'guest';
+};
+
+const projectsKeyFor = (scopeUserId?: string | null) => `diagrid_projects_${resolveScope(scopeUserId)}`;
+const diagramsKeyFor = (scopeUserId?: string | null) => `diagrid_diagrams_${resolveScope(scopeUserId)}`;
+
+const getStored = <T>(key: string, defaultValue: T): T => {
+  try {
+    const data = localStorage.getItem(key);
+    if (!data) return defaultValue;
     return JSON.parse(data);
   } catch {
     return defaultValue;
@@ -322,56 +347,165 @@ const setStored = <T>(key: string, value: T): void => {
   localStorage.setItem(key, JSON.stringify(value));
 };
 
-// Initialize an empty local database for a browser that has never stored projects.
-// Existing local data is preserved, including data created by older versions.
-export const seedInitialData = (): void => {
-  // An explicitly empty project list means the user deleted everything.
-  if (localStorage.getItem(STORAGE_KEYS.PROJECTS) !== null) return;
-  setStored(STORAGE_KEYS.PROJECTS, []);
-  if (localStorage.getItem(STORAGE_KEYS.DIAGRAMS) === null) {
-    setStored(STORAGE_KEYS.DIAGRAMS, []);
+// Initialize an empty scoped local database for a scope that has never stored projects.
+export const seedInitialData = (scopeUserId?: string | null): void => {
+  const pKey = projectsKeyFor(scopeUserId);
+  const dKey = diagramsKeyFor(scopeUserId);
+  try {
+    if (localStorage.getItem(pKey) === null) {
+      setStored(pKey, []);
+    }
+    if (localStorage.getItem(dKey) === null) {
+      setStored(dKey, []);
+    }
+  } catch {
+    // Storage unavailable
   }
 };
 
 export const mockDb = {
+  setActiveUser: (userId: string | null): void => {
+    activeUserId = userId && userId.trim() ? userId.trim() : null;
+  },
+
+  /**
+   * Purges legacy unscoped keys ('diagrid_projects' and 'diagrid_diagrams')
+   * that previously mixed mirrored cloud data across accounts on shared browsers.
+   */
+  purgeLegacyUnscopedCache: (): void => {
+    try {
+      localStorage.removeItem(LEGACY_STORAGE_KEYS.PROJECTS);
+      localStorage.removeItem(LEGACY_STORAGE_KEYS.DIAGRAMS);
+    } catch {
+      // Ignore unavailable storage
+    }
+  },
+
+  /**
+   * Clears mirrored cloud records for a specific user upon sign-out while preserving
+   * any unsynced offline creations/edits queued for that user.
+   */
+  clearMirroredCache: (
+    userId: string,
+    keepProjectIds: Set<string> = new Set(),
+    keepDiagramIds: Set<string> = new Set()
+  ): void => {
+    if (!userId) return;
+    try {
+      const pKey = projectsKeyFor(userId);
+      const dKey = diagramsKeyFor(userId);
+      if (keepProjectIds.size === 0) {
+        localStorage.removeItem(pKey);
+      } else {
+        const remainingProjects = getStored<Project[]>(pKey, []).filter(p => keepProjectIds.has(p.id));
+        setStored(pKey, remainingProjects);
+      }
+      if (keepDiagramIds.size === 0) {
+        localStorage.removeItem(dKey);
+      } else {
+        const remainingDiagrams = getStored<Diagram[]>(dKey, []).filter(d => keepDiagramIds.has(d.id));
+        setStored(dKey, remainingDiagrams);
+      }
+    } catch {
+      // Ignore unavailable storage
+    }
+  },
+
+  /**
+   * Replaces a user's mirrored projects with authoritative cloud projects while keeping pending offline ones.
+   */
+  syncUserProjects: (userId: string, cloudProjects: Project[], keepPendingIds: Set<string> = new Set()): void => {
+    if (!userId) return;
+    const pKey = projectsKeyFor(userId);
+    const existing = getStored<Project[]>(pKey, []);
+    const byId = new Map<string, Project>();
+    for (const p of existing) {
+      if (keepPendingIds.has(p.id)) {
+        byId.set(p.id, p);
+      }
+    }
+    for (const p of cloudProjects) {
+      if (!keepPendingIds.has(p.id)) {
+        byId.set(p.id, { ...p, user_id: userId });
+      }
+    }
+    setStored(pKey, [...byId.values()]);
+  },
+
+  /**
+   * Replaces a user's mirrored diagrams for one project with authoritative cloud rows while keeping pending offline ones.
+   */
+  syncProjectDiagrams: (
+    userId: string,
+    projectId: string,
+    cloudDiagrams: Diagram[],
+    keepPendingIds: Set<string> = new Set()
+  ): void => {
+    if (!userId) return;
+    const dKey = diagramsKeyFor(userId);
+    const existing = getStored<Diagram[]>(dKey, []);
+    const preserved = existing.filter(d => d.project_id !== projectId || keepPendingIds.has(d.id));
+    const byId = new Map<string, Diagram>(preserved.map(d => [d.id, d]));
+    for (const d of cloudDiagrams) {
+      if (!keepPendingIds.has(d.id)) {
+        byId.set(d.id, { ...d, user_id: userId });
+      }
+    }
+    setStored(dKey, [...byId.values()]);
+  },
+
   // Templates
   getTemplates: (): Template[] => TEMPLATES,
   getTemplate: (id: string): Template | undefined => TEMPLATES.find(t => t.id === id),
 
   // Projects
-  getProjects: (): Project[] => {
-    seedInitialData();
-    return getStored<Project[]>(STORAGE_KEYS.PROJECTS, []);
-  },
-  
-  getProject: (id: string): Project | undefined => {
-    return mockDb.getProjects().find(p => p.id === id);
+  getProjects: (scopeUserId?: string): Project[] => {
+    seedInitialData(scopeUserId);
+    const effectiveOwner = scopeUserId && scopeUserId !== 'guest' ? scopeUserId : activeUserId;
+    return getStored<Project[]>(projectsKeyFor(scopeUserId), []).filter(
+      p => !effectiveOwner || !p.user_id || p.user_id === effectiveOwner
+    );
   },
 
-  createProject: (name: string, description: string = '', customId?: string): Project => {
-    const projects = mockDb.getProjects();
+  getProject: (id: string, scopeUserId?: string): Project | undefined => {
+    return mockDb.getProjects(scopeUserId).find(p => p.id === id);
+  },
+
+  createProject: (name: string, description: string = '', customId?: string, scopeUserId?: string): Project => {
+    const pKey = projectsKeyFor(scopeUserId);
+    const projects = mockDb.getProjects(scopeUserId);
+    const owner = scopeUserId && scopeUserId !== 'guest' ? scopeUserId : activeUserId || undefined;
     const newProject: Project = {
       id: customId || `p-${Math.random().toString(36).substr(2, 9)}`,
+      ...(owner ? { user_id: owner } : {}),
       name,
       description,
       created_at: new Date().toISOString(),
       updated_at: new Date().toISOString(),
     };
     projects.push(newProject);
-    setStored(STORAGE_KEYS.PROJECTS, projects);
+    setStored(pKey, projects);
     return newProject;
   },
 
-  upsertProject: (project: Project): void => {
-    const projects = getStored<Project[]>(STORAGE_KEYS.PROJECTS, []);
+  upsertProject: (project: Project, scopeUserId?: string): void => {
+    const pKey = projectsKeyFor(scopeUserId);
+    const owner = scopeUserId && scopeUserId !== 'guest' ? scopeUserId : project.user_id || activeUserId || undefined;
+    const projects = getStored<Project[]>(pKey, []);
+    const record: Project = owner ? { ...project, user_id: owner } : project;
     const idx = projects.findIndex(p => p.id === project.id);
-    if (idx >= 0) projects[idx] = project;
-    else projects.push(project);
-    setStored(STORAGE_KEYS.PROJECTS, projects);
+    if (idx >= 0) projects[idx] = record;
+    else projects.push(record);
+    setStored(pKey, projects);
   },
 
-  updateProject: (id: string, updates: Partial<Pick<Project, 'name' | 'description'>>): Project | undefined => {
-    const projects = mockDb.getProjects();
+  updateProject: (
+    id: string,
+    updates: Partial<Pick<Project, 'name' | 'description'>>,
+    scopeUserId?: string
+  ): Project | undefined => {
+    const pKey = projectsKeyFor(scopeUserId);
+    const projects = mockDb.getProjects(scopeUserId);
     const idx = projects.findIndex(p => p.id === id);
     if (idx === -1) return undefined;
 
@@ -381,38 +515,53 @@ export const mockDb = {
       updated_at: new Date().toISOString(),
     };
     projects[idx] = updated;
-    setStored(STORAGE_KEYS.PROJECTS, projects);
+    setStored(pKey, projects);
     return updated;
   },
 
-  deleteProject: (id: string): void => {
-    const projects = mockDb.getProjects().filter(p => p.id !== id);
-    setStored(STORAGE_KEYS.PROJECTS, projects);
+  deleteProject: (id: string, scopeUserId?: string): void => {
+    const pKey = projectsKeyFor(scopeUserId);
+    const dKey = diagramsKeyFor(scopeUserId);
+    const projects = mockDb.getProjects(scopeUserId).filter(p => p.id !== id);
+    setStored(pKey, projects);
 
-    const diagrams = getStored<Diagram[]>(STORAGE_KEYS.DIAGRAMS, []).filter(d => d.project_id !== id);
-    setStored(STORAGE_KEYS.DIAGRAMS, diagrams);
+    const diagrams = getStored<Diagram[]>(dKey, []).filter(d => d.project_id !== id);
+    setStored(dKey, diagrams);
   },
 
   // Diagrams
-  getDiagrams: (projectId?: string): Diagram[] => {
-    seedInitialData();
-    const diagrams = getStored<Diagram[]>(STORAGE_KEYS.DIAGRAMS, []);
+  getDiagrams: (projectId?: string, scopeUserId?: string): Diagram[] => {
+    seedInitialData(scopeUserId);
+    const effectiveOwner = scopeUserId && scopeUserId !== 'guest' ? scopeUserId : activeUserId;
+    const diagrams = getStored<Diagram[]>(diagramsKeyFor(scopeUserId), []).filter(
+      d => !effectiveOwner || !d.user_id || d.user_id === effectiveOwner
+    );
     if (projectId) {
       return diagrams.filter(d => d.project_id === projectId);
     }
     return diagrams;
   },
 
-  getDiagram: (id: string): Diagram | undefined => {
-    return mockDb.getDiagrams().find(d => d.id === id);
+  getDiagram: (id: string, scopeUserId?: string): Diagram | undefined => {
+    return mockDb.getDiagrams(undefined, scopeUserId).find(d => d.id === id);
   },
 
-  createDiagram: (projectId: string, title: string, type: Diagram['type'], customContent?: string, customId?: string): Diagram => {
-    const diagrams = mockDb.getDiagrams();
+  createDiagram: (
+    projectId: string,
+    title: string,
+    type: Diagram['type'],
+    customContent?: string,
+    customId?: string,
+    scopeUserId?: string
+  ): Diagram => {
+    const dKey = diagramsKeyFor(scopeUserId);
+    const diagrams = mockDb.getDiagrams(undefined, scopeUserId);
     const template = TEMPLATES.find(t => t.type === type);
+    const owner = scopeUserId && scopeUserId !== 'guest' ? scopeUserId : activeUserId || undefined;
     const newDiagram: Diagram = {
       id: customId || `d-${Math.random().toString(36).substr(2, 9)}`,
       project_id: projectId,
+      ...(owner ? { user_id: owner } : {}),
       title,
       type,
       content: customContent || template?.content || JSON.stringify({ nodes: [], edges: [] }),
@@ -420,25 +569,33 @@ export const mockDb = {
       updated_at: new Date().toISOString(),
     };
     diagrams.push(newDiagram);
-    setStored(STORAGE_KEYS.DIAGRAMS, diagrams);
+    setStored(dKey, diagrams);
 
-    mockDb.updateProject(projectId, {});
+    mockDb.updateProject(projectId, {}, scopeUserId);
     return newDiagram;
   },
 
-  upsertDiagram: (diagram: Diagram): void => {
-    const diagrams = getStored<Diagram[]>(STORAGE_KEYS.DIAGRAMS, []);
+  upsertDiagram: (diagram: Diagram, scopeUserId?: string): void => {
+    const dKey = diagramsKeyFor(scopeUserId);
+    const owner = scopeUserId && scopeUserId !== 'guest' ? scopeUserId : diagram.user_id || activeUserId || undefined;
+    const diagrams = getStored<Diagram[]>(dKey, []);
+    const record: Diagram = owner ? { ...diagram, user_id: owner } : diagram;
     const idx = diagrams.findIndex(d => d.id === diagram.id);
     if (idx >= 0) {
-      diagrams[idx] = { ...diagram, updated_at: new Date().toISOString() };
+      diagrams[idx] = { ...record, updated_at: record.updated_at || new Date().toISOString() };
     } else {
-      diagrams.push(diagram);
+      diagrams.push(record);
     }
-    setStored(STORAGE_KEYS.DIAGRAMS, diagrams);
+    setStored(dKey, diagrams);
   },
 
-  updateDiagram: (id: string, updates: Partial<Pick<Diagram, 'title' | 'content' | 'type' | 'thumbnail_url'>>): Diagram | undefined => {
-    const diagrams = mockDb.getDiagrams();
+  updateDiagram: (
+    id: string,
+    updates: Partial<Pick<Diagram, 'title' | 'content' | 'type' | 'thumbnail_url'>>,
+    scopeUserId?: string
+  ): Diagram | undefined => {
+    const dKey = diagramsKeyFor(scopeUserId);
+    const diagrams = mockDb.getDiagrams(undefined, scopeUserId);
     const idx = diagrams.findIndex(d => d.id === id);
     if (idx === -1) return undefined;
 
@@ -448,32 +605,35 @@ export const mockDb = {
       updated_at: new Date().toISOString(),
     };
     diagrams[idx] = updated;
-    setStored(STORAGE_KEYS.DIAGRAMS, diagrams);
+    setStored(dKey, diagrams);
 
-    mockDb.updateProject(updated.project_id, {});
+    mockDb.updateProject(updated.project_id, {}, scopeUserId);
     return updated;
   },
 
-  deleteDiagram: (id: string): void => {
-    const diagrams = mockDb.getDiagrams();
+  deleteDiagram: (id: string, scopeUserId?: string): void => {
+    const dKey = diagramsKeyFor(scopeUserId);
+    const diagrams = mockDb.getDiagrams(undefined, scopeUserId);
     const diagram = diagrams.find(d => d.id === id);
     if (!diagram) return;
 
     const filtered = diagrams.filter(d => d.id !== id);
-    setStored(STORAGE_KEYS.DIAGRAMS, filtered);
+    setStored(dKey, filtered);
 
-    mockDb.updateProject(diagram.project_id, {});
+    mockDb.updateProject(diagram.project_id, {}, scopeUserId);
   },
 
-  duplicateDiagram: (id: string): Diagram | undefined => {
-    const src = mockDb.getDiagram(id);
+  duplicateDiagram: (id: string, scopeUserId?: string): Diagram | undefined => {
+    const src = mockDb.getDiagram(id, scopeUserId);
     if (!src) return undefined;
 
     return mockDb.createDiagram(
       src.project_id,
       `${src.title} (Copy)`,
       src.type,
-      src.content
+      src.content,
+      undefined,
+      scopeUserId
     );
   }
 };

@@ -296,34 +296,41 @@ create table if not exists public.projects (
 create index if not exists idx_projects_user_id on public.projects(user_id);
 create index if not exists idx_projects_updated_at on public.projects(updated_at desc);
 
--- Enable RLS
+-- Enable & FORCE RLS and revoke anonymous direct access
 alter table public.projects enable row level security;
+alter table public.projects force row level security;
+revoke all on public.projects from anon;
+
+-- Purge all existing policies on projects to prevent permissive OR bypasses
+do $$
+declare
+  pol record;
+begin
+  for pol in
+    select policyname from pg_policies
+    where schemaname = 'public' and tablename = 'projects'
+  loop
+    execute format('drop policy if exists %I on public.projects', pol.policyname);
+  end loop;
+end $$;
 
 -- Policies for projects
-drop policy if exists "Users can view own projects" on public.projects;
-drop policy if exists "Active users can view own projects" on public.projects;
 create policy "Active users can view own projects"
   on public.projects for select
   to authenticated
   using (public.is_active_user() and (auth.uid() = user_id or public.is_admin()));
 
-drop policy if exists "Users can create own projects" on public.projects;
-drop policy if exists "Active users can create own projects" on public.projects;
 create policy "Active users can create own projects"
   on public.projects for insert
   to authenticated
   with check (public.is_active_user() and auth.uid() = user_id);
 
-drop policy if exists "Users can update own projects" on public.projects;
-drop policy if exists "Active users can update own projects" on public.projects;
 create policy "Active users can update own projects"
   on public.projects for update
   to authenticated
   using (public.is_active_user() and (auth.uid() = user_id or public.is_admin()))
   with check (public.is_active_user() and (auth.uid() = user_id or public.is_admin()));
 
-drop policy if exists "Users can delete own projects" on public.projects;
-drop policy if exists "Active users can delete own projects" on public.projects;
 create policy "Active users can delete own projects"
   on public.projects for delete
   to authenticated
@@ -377,20 +384,30 @@ alter table public.diagrams
     )
   ) not valid;
 
--- Enable RLS
+-- Enable & FORCE RLS and revoke anonymous direct access
 alter table public.diagrams enable row level security;
+alter table public.diagrams force row level security;
+revoke all on public.diagrams from anon;
+
+-- Purge all existing policies on diagrams to prevent permissive OR bypasses
+do $$
+declare
+  pol record;
+begin
+  for pol in
+    select policyname from pg_policies
+    where schemaname = 'public' and tablename = 'diagrams'
+  loop
+    execute format('drop policy if exists %I on public.diagrams', pol.policyname);
+  end loop;
+end $$;
 
 -- Policies for diagrams
-drop policy if exists "Users can view own diagrams" on public.diagrams;
-drop policy if exists "Public can view diagrams" on public.diagrams;
-drop policy if exists "Owners and admins can view diagrams" on public.diagrams;
 create policy "Owners and admins can view diagrams"
   on public.diagrams for select
   to authenticated
   using (public.is_active_user() and (auth.uid() = user_id or public.is_admin()));
 
-drop policy if exists "Users can create own diagrams" on public.diagrams;
-drop policy if exists "Users can create diagrams in own projects" on public.diagrams;
 create policy "Users can create diagrams in own projects"
   on public.diagrams for insert
   to authenticated
@@ -403,8 +420,7 @@ create policy "Users can create diagrams in own projects"
     )
   );
 
-drop policy if exists "Users can update own diagrams" on public.diagrams;
-create policy "Users can update own diagrams"
+create policy "Owners and admins can update diagrams"
   on public.diagrams for update
   to authenticated
   using (public.is_active_user() and (auth.uid() = user_id or public.is_admin()))
@@ -419,8 +435,7 @@ create policy "Users can update own diagrams"
     )
   );
 
-drop policy if exists "Users can delete own diagrams" on public.diagrams;
-create policy "Users can delete own diagrams"
+create policy "Owners and admins can delete diagrams"
   on public.diagrams for delete
   to authenticated
   using (public.is_active_user() and (auth.uid() = user_id or public.is_admin()));

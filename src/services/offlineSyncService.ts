@@ -9,7 +9,7 @@ const syncForUser = async (userId: string): Promise<void> => {
   let syncedAny = false;
   for (const id of cloudSaveStatus.pendingDiagramDeletionIds(userId)) {
     try {
-      const { error } = await supabase.from('diagrams').delete().eq('id', id);
+      const { error } = await supabase.from('diagrams').delete().eq('id', id).eq('user_id', userId);
       if (!error) {
         cloudSaveStatus.clearDiagramDeletion(userId, id);
         syncedAny = true;
@@ -21,7 +21,7 @@ const syncForUser = async (userId: string): Promise<void> => {
 
   for (const id of cloudSaveStatus.pendingProjectDeletionIds(userId)) {
     try {
-      const { error } = await supabase.from('projects').delete().eq('id', id);
+      const { error } = await supabase.from('projects').delete().eq('id', id).eq('user_id', userId);
       if (!error) {
         cloudSaveStatus.clearProjectDeletion(userId, id);
         syncedAny = true;
@@ -34,9 +34,9 @@ const syncForUser = async (userId: string): Promise<void> => {
   // Projects must exist in the account before their diagrams can be uploaded.
   for (const id of cloudSaveStatus.pendingProjectIds(userId)) {
     if (cloudSaveStatus.isProjectDeletionPending(userId, id)) continue;
-    const project = mockDb.getProject(id);
+    const project = mockDb.getProject(id, userId);
     const marker = cloudSaveStatus.pendingProjectToken(userId, id);
-    if (!project || !marker) continue;
+    if (!project || !marker || (project.user_id && project.user_id !== userId)) continue;
 
     try {
       const { error } = await supabase.from('projects').upsert({
@@ -59,9 +59,9 @@ const syncForUser = async (userId: string): Promise<void> => {
 
   for (const id of cloudSaveStatus.pendingDiagramIds(userId)) {
     if (cloudSaveStatus.isDiagramDeletionPending(userId, id)) continue;
-    const diagram = mockDb.getDiagram(id);
+    const diagram = mockDb.getDiagram(id, userId);
     const marker = cloudSaveStatus.pendingDiagramToken(userId, id);
-    if (!diagram || !marker || cloudSaveStatus.isProjectPending(userId, diagram.project_id)) continue;
+    if (!diagram || !marker || (diagram.user_id && diagram.user_id !== userId) || cloudSaveStatus.isProjectPending(userId, diagram.project_id)) continue;
 
     try {
       const { error } = await supabase.from('diagrams').upsert({

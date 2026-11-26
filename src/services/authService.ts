@@ -1,5 +1,7 @@
 import { supabase, isSupabaseConfigured } from './supabase';
 import { themeService } from './themeService';
+import { cloudSaveStatus } from './cloudSaveStatus';
+import { mockDb } from './mockDb';
 
 export interface AuthUser {
   id: string;
@@ -40,8 +42,32 @@ const getStoredUser = (): AuthUser | null => {
   }
 };
 
+const cleanupPreviousUserCache = (previousUserId?: string | null) => {
+  mockDb.purgeLegacyUnscopedCache?.();
+  if (typeof window !== 'undefined') {
+    try {
+      sessionStorage.removeItem('diagrid_clone_diagram');
+    } catch { }
+  }
+  if (!previousUserId) return;
+  const keepProjectIds = new Set<string>(cloudSaveStatus.pendingProjectIds(previousUserId));
+  const keepDiagramIds = new Set<string>(cloudSaveStatus.pendingDiagramIds(previousUserId));
+  for (const diagramId of keepDiagramIds) {
+    const diagram = mockDb.getDiagram(diagramId, previousUserId);
+    if (diagram?.project_id) keepProjectIds.add(diagram.project_id);
+  }
+  mockDb.clearMirroredCache?.(previousUserId, keepProjectIds, keepDiagramIds);
+};
+
 const setCachedUser = (user: AuthUser | null) => {
+  const previousUserId = cachedUser?.id;
   cachedUser = user;
+  mockDb.setActiveUser?.(user?.id ?? null);
+  if (previousUserId && previousUserId !== user?.id) {
+    cleanupPreviousUserCache(previousUserId);
+  } else if (!user) {
+    mockDb.purgeLegacyUnscopedCache?.();
+  }
   if (user?.theme) {
     themeService.setTheme(user.theme);
   }
@@ -58,6 +84,10 @@ const setCachedUser = (user: AuthUser | null) => {
 
 // In-memory cache for synchronous render operations initialized from storage
 let cachedUser: AuthUser | null = getStoredUser();
+mockDb.setActiveUser?.(cachedUser?.id ?? null);
+if (isSupabaseConfigured()) {
+  mockDb.purgeLegacyUnscopedCache?.();
+}
 let isInitialized = false;
 let pendingProfilePromise: Promise<AuthUser> | null = null;
 

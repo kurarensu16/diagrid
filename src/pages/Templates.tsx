@@ -83,9 +83,14 @@ export const Templates: React.FC = () => {
     templateService.getTemplates().then((tmpls) => {
       setTemplates(tmpls);
     });
-    projectService.getProjects().then((projs) => {
-      setProjects(projs);
-    });
+    const activeUser = authService.getUserSync();
+    if (!authService.isConfigured() || (activeUser && activeUser.role !== 'admin')) {
+      projectService.getProjects().then((projs) => {
+        setProjects(projs);
+      });
+    } else {
+      setProjects([]);
+    }
     
     // Load admin configs to check for 'featured' and 'enabled' statuses
     adminService.getTemplateConfigs().then((configs) => {
