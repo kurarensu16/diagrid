@@ -2,15 +2,17 @@ import React, { useState, useEffect } from 'react';
 import { Card } from '../../components/ui/Card';
 import { ConfirmModal } from '../../components/ui/ConfirmModal';
 import { adminService, type ActivityLog } from '../../services/adminService';
-import { Calendar, User, Info, Search, RefreshCw, Trash2, ArrowUpRight, LogIn, Plus, ChevronLeft, ChevronRight, ChevronsLeft, ChevronsRight } from 'lucide-react';
+import { Calendar, User, Info, Search, RefreshCw, Trash2, ArrowUpRight, LogIn, Plus, ChevronLeft, ChevronRight, ChevronsLeft, ChevronsRight, ArrowUpDown } from 'lucide-react';
 
 type FilterTab = 'all' | 'sign_ins' | 'creates' | 'exports' | 'deletes';
+type ActivitySortOption = 'newest' | 'oldest' | 'user_asc' | 'user_desc' | 'action_asc' | 'target_asc';
 
 export const AdminActivity: React.FC = () => {
   const [logs, setLogs] = useState<ActivityLog[]>([]);
   const [isLoading, setIsLoading] = useState(true);
   const [searchQuery, setSearchQuery] = useState('');
   const [activeTab, setActiveTab] = useState<FilterTab>('all');
+  const [sortBy, setSortBy] = useState<ActivitySortOption>('newest');
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [currentPage, setCurrentPage] = useState(1);
   const [pageSize, setPageSize] = useState(10);
@@ -24,7 +26,7 @@ export const AdminActivity: React.FC = () => {
 
   useEffect(() => {
     setCurrentPage(1);
-  }, [searchQuery, activeTab, pageSize]);
+  }, [searchQuery, activeTab, pageSize, sortBy]);
 
   const handleRefresh = async () => {
     setIsRefreshing(true);
@@ -58,19 +60,38 @@ export const AdminActivity: React.FC = () => {
     setTimeout(() => setNotice(null), 4000);
   };
 
-  const filteredLogs = logs.filter((log) => {
-    const matchesSearch = 
-      log.user_email.toLowerCase().includes(searchQuery.toLowerCase()) ||
-      log.target.toLowerCase().includes(searchQuery.toLowerCase());
-    
-    let matchesCategory = true;
-    if (activeTab === 'sign_ins') matchesCategory = log.action === 'signed_in';
-    else if (activeTab === 'creates') matchesCategory = log.action === 'created_project' || log.action === 'created_diagram';
-    else if (activeTab === 'exports') matchesCategory = log.action === 'exported_diagram';
-    else if (activeTab === 'deletes') matchesCategory = log.action === 'deleted_project';
+  const filteredLogs = logs
+    .filter((log) => {
+      const matchesSearch = 
+        log.user_email.toLowerCase().includes(searchQuery.toLowerCase()) ||
+        log.target.toLowerCase().includes(searchQuery.toLowerCase());
+      
+      let matchesCategory = true;
+      if (activeTab === 'sign_ins') matchesCategory = log.action === 'signed_in';
+      else if (activeTab === 'creates') matchesCategory = log.action === 'created_project' || log.action === 'created_diagram';
+      else if (activeTab === 'exports') matchesCategory = log.action === 'exported_diagram';
+      else if (activeTab === 'deletes') matchesCategory = log.action === 'deleted_project';
 
-    return matchesSearch && matchesCategory;
-  });
+      return matchesSearch && matchesCategory;
+    })
+    .sort((a, b) => {
+      switch (sortBy) {
+        case 'newest':
+          return new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime();
+        case 'oldest':
+          return new Date(a.timestamp).getTime() - new Date(b.timestamp).getTime();
+        case 'user_asc':
+          return a.user_email.localeCompare(b.user_email, undefined, { sensitivity: 'base' });
+        case 'user_desc':
+          return b.user_email.localeCompare(a.user_email, undefined, { sensitivity: 'base' });
+        case 'action_asc':
+          return a.action.localeCompare(b.action);
+        case 'target_asc':
+          return a.target.localeCompare(b.target, undefined, { sensitivity: 'base' });
+        default:
+          return 0;
+      }
+    });
 
   const totalPages = Math.max(1, Math.ceil(filteredLogs.length / pageSize));
   const validCurrentPage = Math.min(Math.max(1, currentPage), totalPages);
@@ -137,24 +158,47 @@ export const AdminActivity: React.FC = () => {
           />
         </div>
 
-        {/* Action filter tabs: All, Sign-ins, Creates, Exports, Deletes */}
-        <div className="flex flex-wrap border border-line font-mono text-[11px] bg-paper select-none">
-          {filterTabs.map((tab) => (
-            <button
-              key={tab.id}
-              onClick={() => setActiveTab(tab.id)}
-              className={`px-3.5 py-2 border-r last:border-r-0 border-line uppercase tracking-wide transition-colors cursor-pointer flex items-center gap-1.5 ${
-                activeTab === tab.id ? 'bg-ink text-paper' : 'text-ink-soft hover:bg-paper-raised hover:text-ink'
-              }`}
+        <div className="flex flex-wrap items-center gap-3">
+          {/* Action filter tabs: All, Sign-ins, Creates, Exports, Deletes */}
+          <div className="flex flex-wrap border border-line font-mono text-[11px] bg-paper select-none">
+            {filterTabs.map((tab) => (
+              <button
+                key={tab.id}
+                onClick={() => setActiveTab(tab.id)}
+                className={`px-3.5 py-2 border-r last:border-r-0 border-line uppercase tracking-wide transition-colors cursor-pointer flex items-center gap-1.5 ${
+                  activeTab === tab.id ? 'bg-ink text-paper' : 'text-ink-soft hover:bg-paper-raised hover:text-ink'
+                }`}
+              >
+                <span>{tab.label}</span>
+                <span className={`text-[9px] px-1 py-0.2 rounded border ${
+                  activeTab === tab.id ? 'border-paper text-paper' : 'border-line text-ink-soft'
+                }`}>
+                  {tab.count}
+                </span>
+              </button>
+            ))}
+          </div>
+
+          {/* Sort selector */}
+          <div className="flex items-center border border-line font-mono text-[11px] bg-paper select-none">
+            <span className="px-2.5 py-2 border-r border-line text-ink-soft uppercase text-[10px] flex items-center gap-1 bg-paper-raised font-bold">
+              <ArrowUpDown className="w-3 h-3 text-blueprint" />
+              sort:
+            </span>
+            <select
+              aria-label="Sort activity logs"
+              value={sortBy}
+              onChange={(e) => setSortBy(e.target.value as ActivitySortOption)}
+              className="px-2.5 py-2 bg-paper text-ink font-mono text-[11px] focus:outline-none cursor-pointer"
             >
-              <span>{tab.label}</span>
-              <span className={`text-[9px] px-1 py-0.2 rounded border ${
-                activeTab === tab.id ? 'border-paper text-paper' : 'border-line text-ink-soft'
-              }`}>
-                {tab.count}
-              </span>
-            </button>
-          ))}
+              <option value="newest">Newest First</option>
+              <option value="oldest">Oldest First</option>
+              <option value="user_asc">User (A → Z)</option>
+              <option value="user_desc">User (Z → A)</option>
+              <option value="action_asc">Action Type</option>
+              <option value="target_asc">Target (A → Z)</option>
+            </select>
+          </div>
         </div>
       </div>
 

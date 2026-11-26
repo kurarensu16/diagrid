@@ -836,39 +836,71 @@ class _AnalyticsPageState extends State<AnalyticsPage> {
               children: [
                 SizedBox(
                   height: 250,
-                  child: PieChart(
-                    PieChartData(
-                      centerSpaceRadius: 0,
-                      sectionsSpace: 3,
-                      pieTouchData: PieTouchData(
-                        touchCallback: (event, response) {
-                          setState(
-                            () =>
-                                hoveredType = event.isInterestedForInteractions
-                                ? response?.touchedSection?.touchedSectionIndex
-                                : null,
-                          );
-                        },
-                      ),
-                      sections: List.generate(types.length, (i) {
-                        final share = (types[i]['count'] as num) / total * 100;
-                        return PieChartSectionData(
-                          value: (types[i]['count'] as num).toDouble(),
-                          color: chartColors[i % chartColors.length],
-                          radius: hoveredType == i ? 112 : 102,
-                          title: share >= 6
-                              ? '${share.toStringAsFixed(1)}%'
-                              : '',
-                          titleStyle: const TextStyle(
-                            color: Colors.white,
-                            fontSize: 12,
-                            fontWeight: FontWeight.w700,
+                  child: Stack(
+                    alignment: Alignment.center,
+                    children: [
+                      PieChart(
+                        PieChartData(
+                          centerSpaceRadius: 46,
+                          sectionsSpace: 3,
+                          pieTouchData: PieTouchData(
+                            touchCallback: (event, response) {
+                              setState(
+                                () =>
+                                    hoveredType =
+                                        event.isInterestedForInteractions
+                                    ? response
+                                          ?.touchedSection
+                                          ?.touchedSectionIndex
+                                    : null,
+                              );
+                            },
                           ),
-                        );
-                      }),
-                    ),
-                    duration: motionDuration(context, 300),
-                    curve: Curves.easeOutCubic,
+                          sections: List.generate(types.length, (i) {
+                            final share =
+                                (types[i]['count'] as num) / total * 100;
+                            return PieChartSectionData(
+                              value: (types[i]['count'] as num).toDouble(),
+                              color: chartColors[i % chartColors.length],
+                              radius: hoveredType == i ? 70 : 62,
+                              title: share >= 8
+                                  ? '${share.toStringAsFixed(1)}%'
+                                  : '',
+                              titleStyle: const TextStyle(
+                                color: Colors.white,
+                                fontSize: 11,
+                                fontWeight: FontWeight.w700,
+                              ),
+                            );
+                          }),
+                        ),
+                        duration: motionDuration(context, 300),
+                        curve: Curves.easeOutCubic,
+                      ),
+                      if (types.isNotEmpty)
+                        IgnorePointer(
+                          child: Column(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Text(
+                                '${total.toInt()} total',
+                                style: const TextStyle(
+                                  fontSize: 14,
+                                  fontWeight: FontWeight.w700,
+                                ),
+                              ),
+                              const Text(
+                                'DIAGRAMS',
+                                style: TextStyle(
+                                  fontSize: 9,
+                                  letterSpacing: 1.2,
+                                  color: mutedInk,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                    ],
                   ),
                 ),
                 const SizedBox(height: 12),
@@ -920,7 +952,7 @@ class _AnalyticsPageState extends State<AnalyticsPage> {
                 ),
               ],
             ),
-      subtitle: 'PIE CHART · Share of matching diagrams',
+      subtitle: 'DONUT / PIE CHART · Share of matching diagrams',
     );
   }
 
@@ -989,6 +1021,11 @@ class _AnalyticsPageState extends State<AnalyticsPage> {
                           sideTitles: SideTitles(showTitles: false),
                         ),
                         leftTitles: AxisTitles(
+                          axisNameSize: 18,
+                          axisNameWidget: const Text(
+                            'Diagram count',
+                            style: TextStyle(color: mutedInk, fontSize: 10),
+                          ),
                           sideTitles: SideTitles(
                             showTitles: true,
                             reservedSize: 32,
@@ -1061,7 +1098,12 @@ class _AnalyticsPageState extends State<AnalyticsPage> {
                       ],
                     ),
                   ),
-                const SizedBox(height: 12),
+                const SizedBox(height: 6),
+                Text(
+                  'Creation date bucket ($bucket · UTC)',
+                  style: monoStyle.copyWith(fontSize: 10),
+                ),
+                const SizedBox(height: 10),
                 Theme(
                   data: Theme.of(
                     context,
@@ -1098,6 +1140,7 @@ class _AnalyticsPageState extends State<AnalyticsPage> {
 
   Widget bars() {
     final projects = list('projects'), top = list('projects').take(10).toList();
+    final total = (data!['total_diagrams'] as num).toDouble();
     final maxCount = top.isEmpty ? 1 : (top.first['count'] as num).toDouble();
     return panel(
       projects.length > 10
@@ -1108,6 +1151,10 @@ class _AnalyticsPageState extends State<AnalyticsPage> {
           : Column(
               children: top.asMap().entries.map((entry) {
                 final p = entry.value;
+                final countNum = p['count'] as num;
+                final sharePct = total > 0
+                    ? (countNum / total * 100).toStringAsFixed(1)
+                    : '0.0';
                 return Padding(
                   padding: const EdgeInsets.symmetric(vertical: 9),
                   child: Row(
@@ -1128,9 +1175,11 @@ class _AnalyticsPageState extends State<AnalyticsPage> {
                       const SizedBox(width: 12),
                       Expanded(
                         child: Semantics(
-                          label: '${p['label']}: ${p['count']} diagrams',
+                          label:
+                              '${p['label']}: ${p['count']} diagrams ($sharePct%)',
                           child: Tooltip(
-                            message: '${p['label']}: ${p['count']} diagrams',
+                            message:
+                                '${p['label']}: ${p['count']} diagrams ($sharePct%)',
                             child: Container(
                               height: 24,
                               decoration: BoxDecoration(
@@ -1141,7 +1190,7 @@ class _AnalyticsPageState extends State<AnalyticsPage> {
                               child: TweenAnimationBuilder<double>(
                                 tween: Tween(
                                   begin: 0,
-                                  end: (p['count'] as num) / maxCount,
+                                  end: countNum / maxCount,
                                 ),
                                 duration: motionDuration(context, 750),
                                 curve: Curves.easeOutCubic,
@@ -1150,7 +1199,7 @@ class _AnalyticsPageState extends State<AnalyticsPage> {
                                   child: FractionallySizedBox(
                                     widthFactor: value,
                                     child: Container(
-                                      decoration: BoxDecoration(
+                                      decoration: const BoxDecoration(
                                         borderRadius: BorderRadius.zero,
                                         color: blueprint,
                                       ),
@@ -1164,13 +1213,13 @@ class _AnalyticsPageState extends State<AnalyticsPage> {
                       ),
                       const SizedBox(width: 12),
                       SizedBox(
-                        width: 32,
+                        width: 74,
                         child: Text(
-                          '${p['count']}',
+                          '$countNum ($sharePct%)',
                           textAlign: TextAlign.right,
                           style: const TextStyle(
                             fontWeight: FontWeight.w700,
-                            fontSize: 13,
+                            fontSize: 12,
                           ),
                         ),
                       ),
@@ -1180,13 +1229,20 @@ class _AnalyticsPageState extends State<AnalyticsPage> {
               }).toList(),
             ),
       subtitle:
-          'BAR CHART · Matching diagrams per project. All projects appear in the records below.',
+          'BAR CHART · Matching diagrams per project (count & share). All projects appear in the records below.',
     );
   }
 
   Widget records() {
     final rows = list('records');
     const keys = ['title', 'project_name', 'type', 'created_at', 'updated_at'];
+    const labels = [
+      'Diagram title',
+      'Project name',
+      'Diagram type',
+      'Created date',
+      'Last updated',
+    ];
     rows.sort((a, b) {
       final comparison = (a[keys[sortColumn]] as String).compareTo(
         b[keys[sortColumn]] as String,
@@ -1196,6 +1252,8 @@ class _AnalyticsPageState extends State<AnalyticsPage> {
     final pageCount = (rows.length / pageSize).ceil().clamp(1, 1000000);
     final current = page.clamp(0, pageCount - 1);
     final shown = rows.skip(current * pageSize).take(pageSize).toList();
+    final startRow = rows.isEmpty ? 0 : current * pageSize + 1;
+    final endRow = (current * pageSize + shown.length).clamp(0, rows.length);
     return panel(
       'Diagram Records',
       Column(
@@ -1203,16 +1261,76 @@ class _AnalyticsPageState extends State<AnalyticsPage> {
         children: [
           Wrap(
             spacing: 12,
-            runSpacing: 8,
+            runSpacing: 10,
+            alignment: WrapAlignment.spaceBetween,
+            crossAxisAlignment: WrapCrossAlignment.center,
             children: [
-              StatusPill(
-                '${rows.length} matching records',
-                icon: Icons.table_rows_outlined,
+              Wrap(
+                spacing: 10,
+                runSpacing: 8,
+                children: [
+                  StatusPill(
+                    '${rows.length} matching records',
+                    icon: Icons.table_rows_outlined,
+                  ),
+                  const StatusPill(
+                    'Dates in UTC',
+                    color: mutedInk,
+                    icon: Icons.schedule_outlined,
+                  ),
+                  if (rows.isNotEmpty)
+                    StatusPill(
+                      'Showing $startRow–$endRow',
+                      color: mutedInk,
+                    ),
+                ],
               ),
-              const StatusPill(
-                'Dates in UTC',
-                color: mutedInk,
-                icon: Icons.schedule_outlined,
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  const Text('Sort by:', style: monoStyle),
+                  Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 10),
+                    decoration: BoxDecoration(
+                      color: paper,
+                      border: Border.all(color: borderLine),
+                    ),
+                    child: DropdownButton<int>(
+                      value: sortColumn,
+                      underline: const SizedBox(),
+                      isDense: true,
+                      style: const TextStyle(
+                        fontFamily: 'JetBrainsMono',
+                        fontSize: 11,
+                        color: ink,
+                      ),
+                      items: List.generate(
+                        labels.length,
+                        (i) => DropdownMenuItem(
+                          value: i,
+                          child: Text(labels[i]),
+                        ),
+                      ),
+                      onChanged: (col) {
+                        if (col != null) {
+                          setState(() => sortColumn = col);
+                        }
+                      },
+                    ),
+                  ),
+                  OutlinedButton.icon(
+                    onPressed: () => setState(() => ascending = !ascending),
+                    icon: Icon(
+                      ascending
+                          ? Icons.arrow_upward_rounded
+                          : Icons.arrow_downward_rounded,
+                      size: 14,
+                    ),
+                    label: Text(ascending ? 'ASC' : 'DESC'),
+                  ),
+                ],
               ),
             ],
           ),

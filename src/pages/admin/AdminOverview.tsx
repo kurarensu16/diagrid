@@ -110,40 +110,55 @@ export const AdminOverview: React.FC = () => {
           label="total_users"
           value={stats.total_users}
           deltaPct={stats.user_growth_pct}
-          deltaLabel="vs last period"
+          deltaLabel="vs prev period"
           icon={Users}
           variant="blueprint"
           sparklineData={stats.signups_last_7_days}
+          subtext={`// +${stats.signups_last_7_days.reduce((a, b) => a + b, 0)} signups last 7d`}
         />
 
         <AdminKpiCard
           label="active_24h"
           value={stats.active_users_24h}
-          deltaPct={stats.active_users_24h > 0 ? 5.8 : 0}
-          deltaLabel="concurrency"
+          deltaPct={stats.active_users_growth_pct}
+          deltaLabel="vs prior 24h"
           icon={Activity}
           variant="signal"
-          subtext="// active sessions today"
+          sparklineData={stats.time_series?.map((t) => t.activeUsers)}
+          subtext={
+            stats.total_users > 0
+              ? `// ${Math.round((stats.active_users_24h / stats.total_users) * 100)}% of registered users`
+              : '// active accounts last 24h'
+          }
         />
 
         <AdminKpiCard
           label="total_projects"
           value={stats.total_projects}
           deltaPct={stats.projects_growth_pct}
-          deltaLabel="vs last period"
+          deltaLabel="vs prev period"
           icon={Folder}
           variant="ink"
-          subtext="// project workspaces"
+          subtext={
+            stats.total_users > 0
+              ? `// ${(stats.total_projects / stats.total_users).toFixed(1)} avg per user`
+              : '// project workspaces'
+          }
         />
 
         <AdminKpiCard
           label="total_diagrams"
           value={stats.total_diagrams}
           deltaPct={stats.diagrams_growth_pct}
-          deltaLabel="vs last period"
+          deltaLabel="vs prev period"
           icon={FileText}
           variant="blueprint"
           sparklineData={stats.time_series?.map((t) => t.diagrams)}
+          subtext={
+            stats.total_projects > 0
+              ? `// ${(stats.total_diagrams / stats.total_projects).toFixed(1)} avg per project`
+              : '// saved diagram sheets'
+          }
         />
       </div>
 

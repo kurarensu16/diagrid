@@ -17,7 +17,7 @@ $analyticsArguments = @(
 )
 Push-Location $PSScriptRoot
 try {
-  if ($Build) { & flutter build web @analyticsArguments }
+  if ($Build) { & flutter build web --no-tree-shake-icons @analyticsArguments }
   else { & flutter run -d chrome @analyticsArguments }
   if ($LASTEXITCODE -ne 0) { throw "Flutter exited with code $LASTEXITCODE." }
 } finally { Pop-Location }

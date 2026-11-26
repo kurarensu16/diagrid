@@ -20,7 +20,12 @@ import {
   Archive,
   CheckCircle2,
   AlertTriangle,
+  ArrowUpDown,
+  ArrowUp,
+  ArrowDown,
 } from 'lucide-react';
+
+type UserSortKey = 'email' | 'role' | 'status' | 'project_count' | 'diagram_count' | 'last_active';
 
 export const AdminUsers: React.FC = () => {
   const [users, setUsers] = useState<AdminUser[]>([]);
@@ -52,9 +57,11 @@ export const AdminUsers: React.FC = () => {
     onConfirm: () => {},
   });
 
-  // Pagination state
+  // Pagination & Sort state
   const [currentPage, setCurrentPage] = useState(1);
   const [pageSize, setPageSize] = useState(5);
+  const [sortKey, setSortKey] = useState<UserSortKey>('last_active');
+  const [sortAsc, setSortAsc] = useState(false);
 
   useEffect(() => {
     loadUsers();
@@ -63,10 +70,10 @@ export const AdminUsers: React.FC = () => {
     });
   }, []);
 
-  // Reset to first page when search or filters change
+  // Reset to first page when search, filters, or sort change
   useEffect(() => {
     setCurrentPage(1);
-  }, [searchQuery, statusFilter, roleFilter, pageSize]);
+  }, [searchQuery, statusFilter, roleFilter, pageSize, sortKey, sortAsc]);
 
   const loadUsers = async () => {
     setIsLoading(true);
@@ -202,12 +209,47 @@ export const AdminUsers: React.FC = () => {
     }
   };
 
-  const filteredUsers = users.filter((u) => {
-    const matchesSearch = u.email.toLowerCase().includes(searchQuery.toLowerCase());
-    const matchesStatus = statusFilter === 'all' || u.status === statusFilter;
-    const matchesRole = roleFilter === 'all' || u.role === roleFilter;
-    return matchesSearch && matchesStatus && matchesRole;
-  });
+  const filteredUsers = users
+    .filter((u) => {
+      const matchesSearch = u.email.toLowerCase().includes(searchQuery.toLowerCase());
+      const matchesStatus = statusFilter === 'all' || u.status === statusFilter;
+      const matchesRole = roleFilter === 'all' || u.role === roleFilter;
+      return matchesSearch && matchesStatus && matchesRole;
+    })
+    .sort((a, b) => {
+      let cmp = 0;
+      switch (sortKey) {
+        case 'email':
+          cmp = a.email.localeCompare(b.email, undefined, { sensitivity: 'base' });
+          break;
+        case 'role':
+          cmp = a.role.localeCompare(b.role);
+          break;
+        case 'status':
+          cmp = a.status.localeCompare(b.status);
+          break;
+        case 'project_count':
+          cmp = a.project_count - b.project_count;
+          break;
+        case 'diagram_count':
+          cmp = a.diagram_count - b.diagram_count;
+          break;
+        case 'last_active':
+          cmp = new Date(a.last_active).getTime() - new Date(b.last_active).getTime();
+          break;
+      }
+      if (cmp === 0) cmp = a.id.localeCompare(b.id);
+      return sortAsc ? cmp : -cmp;
+    });
+
+  const handleSortHeader = (key: UserSortKey) => {
+    if (sortKey === key) {
+      setSortAsc((prev) => !prev);
+    } else {
+      setSortKey(key);
+      setSortAsc(key === 'email' || key === 'role' || key === 'status');
+    }
+  };
 
   const totalPages = Math.max(1, Math.ceil(filteredUsers.length / pageSize));
   const validCurrentPage = Math.min(Math.max(1, currentPage), totalPages);
@@ -290,6 +332,36 @@ export const AdminUsers: React.FC = () => {
               </button>
             ))}
           </div>
+
+          {/* Sort selector */}
+          <div className="flex items-center border border-line font-mono text-[11px] bg-paper select-none">
+            <span className="px-2.5 py-2 border-r border-line text-ink-soft uppercase text-[10px] flex items-center gap-1 bg-paper-raised font-bold">
+              <ArrowUpDown className="w-3 h-3 text-blueprint" />
+              sort:
+            </span>
+            <select
+              aria-label="Sort users by"
+              value={sortKey}
+              onChange={(e) => setSortKey(e.target.value as UserSortKey)}
+              className="px-2.5 py-2 bg-paper text-ink font-mono text-[11px] focus:outline-none cursor-pointer"
+            >
+              <option value="last_active">last_active</option>
+              <option value="email">email_address</option>
+              <option value="project_count">projects</option>
+              <option value="diagram_count">diagrams</option>
+              <option value="role">role</option>
+              <option value="status">status</option>
+            </select>
+            <button
+              type="button"
+              onClick={() => setSortAsc((prev) => !prev)}
+              className="px-2.5 py-2 border-l border-line hover:bg-paper-raised text-ink font-bold cursor-pointer flex items-center gap-1"
+              title={sortAsc ? 'Ascending' : 'Descending'}
+            >
+              {sortAsc ? <ArrowUp className="w-3 h-3 text-blueprint" /> : <ArrowDown className="w-3 h-3 text-blueprint" />}
+              <span>{sortAsc ? 'ASC' : 'DESC'}</span>
+            </button>
+          </div>
         </div>
       </div>
 
@@ -322,12 +394,42 @@ export const AdminUsers: React.FC = () => {
         <table className="w-full text-left border-collapse font-mono text-[12px]">
           <thead>
             <tr className="border-b border-line bg-paper text-ink-soft font-bold">
-              <th className="p-4 uppercase tracking-wide">email_address</th>
-              <th className="p-4 uppercase tracking-wide">role</th>
-              <th className="p-4 uppercase tracking-wide text-center">status</th>
-              <th className="p-4 uppercase tracking-wide text-center">projects</th>
-              <th className="p-4 uppercase tracking-wide text-center">diagrams</th>
-              <th className="p-4 uppercase tracking-wide">last_active</th>
+              {([
+                { key: 'email' as const, label: 'email_address', align: 'left' },
+                { key: 'role' as const, label: 'role', align: 'left' },
+                { key: 'status' as const, label: 'status', align: 'center' },
+                { key: 'project_count' as const, label: 'projects', align: 'center' },
+                { key: 'diagram_count' as const, label: 'diagrams', align: 'center' },
+                { key: 'last_active' as const, label: 'last_active', align: 'left' },
+              ]).map((col) => {
+                const isSorted = sortKey === col.key;
+                return (
+                  <th
+                    key={col.key}
+                    className={`p-4 uppercase tracking-wide ${col.align === 'center' ? 'text-center' : ''}`}
+                    aria-sort={isSorted ? (sortAsc ? 'ascending' : 'descending') : 'none'}
+                  >
+                    <button
+                      type="button"
+                      onClick={() => handleSortHeader(col.key)}
+                      className={`inline-flex items-center gap-1 uppercase font-bold cursor-pointer hover:text-ink transition-colors ${
+                        isSorted ? 'text-ink' : 'text-ink-soft'
+                      }`}
+                    >
+                      <span>{col.label}</span>
+                      {isSorted ? (
+                        sortAsc ? (
+                          <ArrowUp className="w-3 h-3 text-blueprint" />
+                        ) : (
+                          <ArrowDown className="w-3 h-3 text-blueprint" />
+                        )
+                      ) : (
+                        <ArrowUpDown className="w-3 h-3 opacity-40" />
+                      )}
+                    </button>
+                  </th>
+                );
+              })}
               <th className="p-4 uppercase tracking-wide text-center">actions</th>
             </tr>
           </thead>
